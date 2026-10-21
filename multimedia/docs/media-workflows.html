@@ -49,7 +49,7 @@
 
                 <section>
                     <h2>Preview and Processing</h2>
-                    <p><code>paragraph-video-preview</code> and <code>document-video-preview</code> are used for fast scene verification, including audio/video sync behavior and visibility of unfinished tasks.</p>
+                    <p><code>paragraph-video-preview</code> and <code>document-video-preview</code> are used for fast scene verification, including audio/video sync behavior and visibility of unfinished tasks. In visual presentations, audio with duration zero plays as a background soundtrack across scenes and chapters, while images use their own durations (three seconds by default). The soundtrack follows pause, resume and navigation and stops at presentation end; looping is controlled by the attachment loop flag. Positive-duration narration remains tied to its scene.</p>
                     <p>The <code>ffmpegImageToVideo.mjs</code> processing helper defines conversion of an explicit image sequence into an MP4. Whole-document video compilation is not published as an IDE action.</p>
                 </section>
             </div>

@@ -1,8 +1,8 @@
+import { getParagraphScenes as buildParagraphScenes, getSceneDuration as sceneDuration, hasVisualScenes } from '/explorer/shared/document/media-scenes.js';
 import {executorTimer, videoUtils} from "/explorer/imports.js";
 const documentModule = assistOS.loadModule("document");
 const workspaceModule = assistOS.loadModule("workspace");
 let blackScreen = new URL("../../assets/black-screen.png", import.meta.url).href;
-const DEFAULT_IMAGE_SCENE_DURATION = 3;
 export class DocumentVideoPreview {
     constructor(element, invalidate) {
         this.element = element;
@@ -32,72 +32,8 @@ export class DocumentVideoPreview {
         return false;
     }
 
-    getChapterSceneAttachment(chapter, type, paragraphIndex) {
-        const attachments = chapter?.mediaAttachments?.[type];
-        if (!Array.isArray(attachments) || paragraphIndex < 0) {
-            return null;
-        }
-        return attachments[paragraphIndex] ?? null;
-    }
-
-    getBaseSceneCommands(paragraph, chapter, paragraphIndex) {
-        const commands = paragraph?.commands && typeof paragraph.commands === "object" && !Array.isArray(paragraph.commands)
-            ? { ...paragraph.commands }
-            : {};
-        if (!commands.video) {
-            const chapterVideo = this.getChapterSceneAttachment(chapter, "video", paragraphIndex);
-            if (chapterVideo) {
-                commands.video = chapterVideo;
-            }
-        }
-        if (!commands.image) {
-            const chapterImage = this.getChapterSceneAttachment(chapter, "image", paragraphIndex);
-            if (chapterImage) {
-                commands.image = chapterImage;
-            }
-        }
-        return commands;
-    }
-
     getParagraphScenes(chapter, paragraph, paragraphIndex) {
-        const paragraphAudio = Array.isArray(paragraph?.mediaAttachments?.audio) ? paragraph.mediaAttachments.audio : [];
-        const paragraphVideo = Array.isArray(paragraph?.mediaAttachments?.video) ? paragraph.mediaAttachments.video : [];
-        const paragraphImage = Array.isArray(paragraph?.mediaAttachments?.image) ? paragraph.mediaAttachments.image : [];
-        const baseCommands = this.getBaseSceneCommands(paragraph, chapter, paragraphIndex);
-        const sceneCount = Math.max(paragraphAudio.length, paragraphVideo.length, paragraphImage.length);
-
-        if (sceneCount > 0) {
-            const scenes = [];
-            for (let sceneIndex = 0; sceneIndex < sceneCount; sceneIndex += 1) {
-                const scene = {};
-                const audio = paragraphAudio[sceneIndex];
-                const video = paragraphVideo[sceneIndex];
-                const image = paragraphImage[sceneIndex];
-                if (audio) {
-                    scene.audio = audio;
-                }
-                if (video) {
-                    scene.video = video;
-                }
-                if (image) {
-                    scene.image = image;
-                }
-                if (!scene.video && sceneIndex === 0 && baseCommands.video) {
-                    scene.video = baseCommands.video;
-                }
-                if (!scene.image && sceneIndex === 0 && baseCommands.image) {
-                    scene.image = baseCommands.image;
-                }
-                if (this.hasSceneMedia(scene)) {
-                    scenes.push(scene);
-                }
-            }
-            if (scenes.length > 0) {
-                return scenes;
-            }
-        }
-
-        return this.hasSceneMedia(baseCommands) ? [baseCommands] : [];
+        return buildParagraphScenes(chapter, paragraph, paragraphIndex, hasVisualScenes(this.document));
     }
 
     getParagraphSceneCount(chapter, paragraph, paragraphIndex) {
@@ -113,28 +49,11 @@ export class DocumentVideoPreview {
     }
 
     hasSceneMedia(commands = {}) {
-        return Boolean(commands.video || commands.audio || commands.image || commands.silence);
+        return Boolean(commands.video || commands.audio || commands.image || commands.silence || commands.backgroundAudio);
     }
 
     getSceneDuration(commands = {}) {
-        if (commands.video) {
-            const videoDuration = Number(commands.video.end) - Number(commands.video.start);
-            const audioDuration = Number(commands.audio?.duration) || 0;
-            return Math.max(Number.isFinite(videoDuration) ? videoDuration : 0, audioDuration);
-        }
-        if (commands.audio) {
-            return Number(commands.audio.duration) || 0;
-        }
-        if (commands.silence) {
-            return Number(commands.silence.duration) || 0;
-        }
-        if (commands.image) {
-            const imageDuration = Number(commands.image.duration);
-            return Number.isFinite(imageDuration) && imageDuration > 0
-                ? imageDuration
-                : DEFAULT_IMAGE_SCENE_DURATION;
-        }
-        return 0;
+        return sceneDuration(commands);
     }
 
     isValidDuration(value) {
@@ -206,6 +125,7 @@ export class DocumentVideoPreview {
         this.currentTimeElement = this.element.querySelector(".current-time");
         this.videoPlayer = this.element.querySelector(".video-player");
         this.chapterAudioPlayer = this.element.querySelector(".chapter-background-sound");
+        this.documentAudioPlayer = this.element.querySelector(".document-background-sound");
 
         if(!this.boundPlayNextVideo){
             this.boundPlayNextVideo = this.incrementParagraphIndexAndPlayVideo.bind(this);
@@ -306,6 +226,8 @@ export class DocumentVideoPreview {
     }
 
     afterUnload() {
+        this.documentAudioPlayer?.pause();
+        this.backgroundAudioGeneration = (this.backgroundAudioGeneration || 0) + 1;
         this.audioPlayer?.pause?.();
         this.audioPlayer?.removeEventListener?.("ended", this.boundPlayNext);
         this.audioPlayer?.removeEventListener?.("canplay", this.boundCheckAudioLoaded);
@@ -336,14 +258,21 @@ export class DocumentVideoPreview {
         }
         this.playResource();
     }
-    setPlayNextHandler(commands){
-        let videoDuration = commands.video ? commands.video.end - commands.video.start : 0;
-        let audioDuration = commands.audio ? commands.audio.duration : 0;
-        if(videoDuration >= audioDuration){
-            this.playNextHandler = this.videoPlayer;
-        } else {
-            this.playNextHandler = this.audioPlayer;
+    setPlayNextHandler(commands) {
+        // Missing duration metadata must not select a player absent from the scene.
+        if (!commands.video) {
+            this.playNextHandler = commands.audio ? this.audioPlayer : this.videoPlayer;
+            return;
         }
+        if (!commands.audio) {
+            this.playNextHandler = this.videoPlayer;
+            return;
+        }
+        const declaredVideoDuration = Number(commands.video.end) - Number(commands.video.start);
+        const videoDuration = declaredVideoDuration > 0 ? declaredVideoDuration : this.videoPlayer.duration;
+        const declaredAudioDuration = Number(commands.audio.duration);
+        const audioDuration = declaredAudioDuration > 0 ? declaredAudioDuration : this.audioPlayer.duration;
+        this.playNextHandler = videoDuration >= audioDuration ? this.videoPlayer : this.audioPlayer;
     }
     playResource() {
         if (this.imageLoaded && this.audioLoaded && this.chapterAudioLoaded && this.videoLoaded && this.loaderTimeout) {
@@ -492,6 +421,8 @@ export class DocumentVideoPreview {
 
     closePlayer() {
         this.setEditingState(true);
+        this.documentAudioPlayer?.pause();
+        this.backgroundAudioGeneration = (this.backgroundAudioGeneration || 0) + 1;
         this.audioPlayer?.pause?.();
         this.videoPlayer?.pause?.();
         this.chapterAudioPlayer?.pause?.();
@@ -518,6 +449,7 @@ export class DocumentVideoPreview {
             mode = "play";
             this.nextButton.classList.remove("disabled");
             this.previousButton.classList.remove("disabled");
+            this.isPaused = false;
             this.setCurrentParagraphAndChapter(0, 0, 0);
 
             this.chapterAudioLoaded = true;
@@ -536,6 +468,7 @@ export class DocumentVideoPreview {
         this.audioPlayer.pause();
         this.videoPlayer.pause();
         this.chapterAudioPlayer.pause();
+        this.documentAudioPlayer?.pause();
         this.isPaused = true;
         if (this.silenceTimeout) {
             clearInterval(this.incrementTimeInterval);
@@ -545,12 +478,8 @@ export class DocumentVideoPreview {
 
             const endTime = Date.now();
             const elapsedTime = endTime - this.silenceStartTime;
-            if (!this.remainingSilentDuration) {
-                const totalSilentDuration = this.silenceDuration || 0;
-
-                // Calculate the remaining silent duration
-                this.remainingSilentDuration = Math.ceil((totalSilentDuration - elapsedTime) / 1000) * 1000;
-            }
+            const totalSilentDuration = this.remainingSilentDuration || this.silenceDuration || 0;
+            this.remainingSilentDuration = Math.max(0, totalSilentDuration - elapsedTime);
         }
         //safeguard, when you pause during silence
         if (!this.resumeCallback) {
@@ -565,6 +494,9 @@ export class DocumentVideoPreview {
         this.isPaused = false;
         let currentChapter = this.document.chapters[this.chapterIndex];
         let playPromises = [];
+        if (this.documentAudioPlayer?.src && !this.documentAudioPlayer.ended) {
+            playPromises.push(this.documentAudioPlayer.play());
+        }
         if(currentChapter.backgroundSound){
             playPromises.push(this.chapterAudioPlayer.play());
         }
@@ -673,10 +605,65 @@ export class DocumentVideoPreview {
         this.prepareVideoForReload();
     }
 
+    syncDocumentBackgroundAudio() {
+        if (!this.documentAudioPlayer) return;
+        let track = null;
+        let offset = 0;
+        outer: for (let i = 0; i < this.document.chapters.length; i++) {
+            const chapter = this.document.chapters[i];
+            for (let j = 0; j < chapter.paragraphs.length; j++) {
+                const scenes = this.getParagraphScenes(chapter, chapter.paragraphs[j], j);
+                for (let k = 0; k < scenes.length; k++) {
+                    if (scenes[k].backgroundAudio) {
+                        track = scenes[k].backgroundAudio;
+                        offset = 0;
+                    }
+                    if (i === this.chapterIndex && j === this.paragraphIndex && k === this.paragraphSceneIndex) break outer;
+                    offset += this.getSceneDuration(scenes[k]);
+                }
+            }
+        }
+        const player = this.documentAudioPlayer;
+        const generation = this.backgroundAudioGeneration = (this.backgroundAudioGeneration || 0) + 1;
+        if (!track) {
+            player.pause();
+            player.removeAttribute('src');
+            this.currentDocumentAudioId = null;
+            return;
+        }
+        const seekAndPlay = () => {
+            if (generation !== this.backgroundAudioGeneration) return;
+            const position = player.loop && player.duration > 0 ? offset % player.duration : Math.min(offset, player.duration || offset);
+            player.currentTime = position;
+            if (!this.isPaused && position < player.duration) {
+                player.play().catch(() => assistOS.showToast('Allow audio playback to hear the presentation soundtrack.', 'error'));
+            }
+        };
+        player.loop = track.loop === true;
+        player.volume = Math.max(0, Math.min(100, Number(track.volume ?? 100) || 0)) / 100;
+        if (this.currentDocumentAudioId === track.id && player.readyState >= 1) {
+            seekAndPlay();
+            return;
+        }
+        this.currentDocumentAudioId = track.id;
+        player.pause();
+        workspaceModule.getAudioURL(track.id).then((url) => {
+            if (generation !== this.backgroundAudioGeneration) return;
+            player.addEventListener('loadedmetadata', seekAndPlay, { once: true });
+            player.src = url;
+            player.load();
+        }).catch(() => {
+            if (generation === this.backgroundAudioGeneration) {
+                assistOS.showToast('The presentation soundtrack could not be loaded.', 'error');
+            }
+        });
+    }
+
     setCurrentParagraphAndChapter(chapterIndex, paragraphIndex, sceneIndex = 0) {
         this.chapterIndex = chapterIndex;
         this.paragraphIndex = paragraphIndex;
         this.paragraphSceneIndex = sceneIndex;
+        this.syncDocumentBackgroundAudio();
         this.currentChapterNumber.innerHTML = chapterIndex + 1;
         this.currentParagraphNumber.innerHTML = paragraphIndex + 1;
         let currentParagraph = this.document.chapters[this.chapterIndex].paragraphs[this.paragraphIndex];
@@ -690,6 +677,8 @@ export class DocumentVideoPreview {
         playButton.setAttribute("data-mode", "reload");
         playButton.innerHTML = `<img class="pointer" src="/explorer/assets/icons/refresh.svg" alt="reload">`;
         this.isPaused = false;
+        this.backgroundAudioGeneration = (this.backgroundAudioGeneration || 0) + 1;
+        this.documentAudioPlayer?.pause();
         this.chapterAudioPlayer.pause();
         this.setEditingState(true);
         this.nextButton.classList.add("disabled");
@@ -701,6 +690,7 @@ export class DocumentVideoPreview {
     }
     executeSilenceCommand(duration) {
         this.silenceDuration = duration * 1000;
+        this.remainingSilentDuration = this.silenceDuration;
         this.silenceStartTime = Date.now();
         if (!this.imageTag.src) {
             this.loadResource("image", blackScreen);
@@ -805,6 +795,9 @@ export class DocumentVideoPreview {
             }
             let audioSrc = await workspaceModule.getAudioURL(nextSceneCommands.audio.id);
             this.loadResource("audio", audioSrc, "", "", nextSceneCommands.audio.volume);
+        } else if(nextSceneCommands.image && !nextSceneCommands.silence){
+            this.remainingSilentDuration = this.getSceneDuration(nextSceneCommands) * 1000;
+            this.silenceDuration = this.remainingSilentDuration;
         } else if(nextSceneCommands["silence"]){
             this.remainingSilentDuration = parseFloat(nextSceneCommands["silence"].duration) * 1000;
             this.silenceDuration = this.remainingSilentDuration;
