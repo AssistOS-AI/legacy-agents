@@ -1,5 +1,10 @@
+import { uploadWorkspaceImage } from '/explorer/services/media/workspaceImageUpload.js';
+import { remapScriptaVariantImagePositions } from '/explorer/shared/document/scripta-document.js';
 import {
     createScriptaVariantId as createVariantId,
+    createScriptaVariantImageId,
+    normalizeScriptaVariantImageLayout,
+    serializeScriptaVariant,
     assertScriptaVariantOwner,
     deleteScriptaVariant,
     getScriptaReactionStats as getReactionStats,
@@ -77,6 +82,10 @@ export class ScriptaVariants {
         this.handleSharedAdd = (event) => void this.addVariant(event.detail?.text);
         this.handleSharedEdit = (event) => void this.editVariant(event.detail || {});
         this.handleSharedDelete = (event) => void this.deleteVariant(event.detail || {});
+        this.imageHandlers = Object.fromEntries(['insert', 'replace', 'delete', 'layout'].map((operation) => [
+            `scripta-p-variant-image-${operation}`,
+            (event) => void this.mutateVariantImage(operation, event.detail || {}),
+        ]));
         this.invalidate();
     }
 
@@ -110,7 +119,16 @@ export class ScriptaVariants {
         this.variantsView?.addEventListener("scripta-p-variant-add", this.handleSharedAdd);
         this.variantsView?.addEventListener("scripta-p-variant-edit", this.handleSharedEdit);
         this.variantsView?.addEventListener("scripta-p-variant-delete", this.handleSharedDelete);
+        for (const [type, handler] of Object.entries(this.imageHandlers)) {
+            this.variantsView?.addEventListener(type, handler);
+        }
         this.syncSharedView();
+    }
+
+    afterUnload() {
+        for (const [type, handler] of Object.entries(this.imageHandlers)) {
+            this.variantsView?.removeEventListener(type, handler);
+        }
     }
 
     ensureInitialState() {
@@ -130,7 +148,7 @@ export class ScriptaVariants {
         const winner = getWinningVariant(state);
         if (winner) {
             state.activeVariantId = winner.id;
-            this.paragraph.text = winner.text;
+            this.paragraph.text = serializeScriptaVariant(winner);
         }
         this.activeTabVariantId = state.activeVariantId || state.variants[0]?.id || "";
     }
@@ -219,7 +237,9 @@ export class ScriptaVariants {
         } catch (error) {
             return assistOS.showToast?.(error.message, "error");
         }
-        variant.text = sanitizeText(text);
+        const nextText = sanitizeText(text);
+        variant.images = remapScriptaVariantImagePositions(variant.images, variant.text, nextText);
+        variant.text = nextText;
         variant.updatedAt = new Date().toISOString();
         this.activeTabVariantId = variant.id;
         await this.persistState();
@@ -239,12 +259,95 @@ export class ScriptaVariants {
         this.syncSharedView();
     }
 
+    pickVariantImage() {
+        return new Promise((resolve) => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = 'image/png,image/jpeg,image/webp,image/gif';
+            input.hidden = true;
+            const finish = (file) => { input.remove(); resolve(file); };
+            input.addEventListener('change', () => finish(input.files?.[0] || null), { once: true });
+            input.addEventListener('cancel', () => finish(null), { once: true });
+            document.body.appendChild(input);
+            input.click();
+        });
+    }
+
+    async mutateVariantImage(operation, payload = {}) {
+        if (this.disabledReason || this.imageBusy) return;
+        const state = normalizeScriptaState(this.paragraph);
+        const variant = state.variants.find((entry) => entry.id === String(payload.variantId || ''));
+        if (!variant) return;
+        try {
+            assertScriptaVariantOwner(variant, this.userHash);
+        } catch (error) {
+            assistOS.showToast?.(error.message, 'error');
+            return;
+        }
+        const imageIndex = (variant.images || []).findIndex((image) => image.imageId === payload.imageId);
+        if (operation !== 'insert' && imageIndex < 0) return;
+        this.imageBusy = true;
+        const controls = [...(this.variantsView?.querySelectorAll('button') || [])].map((button) => [button, button.disabled]);
+        for (const [button] of controls) button.disabled = true;
+        this.variantsView?.setAttribute('aria-busy', 'true');
+        const before = JSON.parse(JSON.stringify(state));
+        const oldText = this.paragraph.text;
+        let changed = false;
+        try {
+            let asset;
+            if (operation === 'insert' || operation === 'replace') {
+                const file = await this.pickVariantImage();
+                if (!file) return;
+                const path = this.documentPresenter?.element?.getAttribute('data-file-path') || this.document?.path;
+                if (!path || !this.documentPresenter?.isMarkdownCrdtDocument?.()) {
+                    throw new Error('Image insertion requires a workspace Markdown document.');
+                }
+                asset = await uploadWorkspaceImage(path, file);
+            }
+            changed = true;
+            variant.images ||= [];
+            if (payload.text !== undefined) {
+                const nextText = sanitizeText(payload.text);
+                variant.images = remapScriptaVariantImagePositions(variant.images, variant.text, nextText);
+                variant.text = nextText;
+            }
+            if (operation === 'insert') {
+                variant.images.push({
+                    ...asset, imageId: createScriptaVariantImageId(),
+                    position: Math.max(0, Math.min(variant.text.length, Number(payload.position) || 0)),
+                    layout: normalizeScriptaVariantImageLayout(),
+                });
+            } else if (operation === 'replace') {
+                variant.images[imageIndex] = { ...variant.images[imageIndex], ...asset };
+            } else if (operation === 'delete') {
+                variant.images.splice(imageIndex, 1);
+            } else if (operation === 'layout') {
+                variant.images[imageIndex].layout = normalizeScriptaVariantImageLayout(payload.layout);
+            }
+            variant.updatedAt = new Date().toISOString();
+            this.activeTabVariantId = variant.id;
+            await this.persistState();
+            this.syncSharedView();
+        } catch (error) {
+            if (changed) {
+                this.paragraph.pluginState.scripta = before;
+                this.paragraph.metadata.pluginState = this.paragraph.pluginState;
+                this.paragraph.text = oldText;
+            }
+            assistOS.showToast?.(error?.message || 'The image could not be updated.', 'error');
+        } finally {
+            this.imageBusy = false;
+            for (const [button, disabled] of controls) button.disabled = disabled;
+            this.variantsView?.removeAttribute('aria-busy');
+        }
+    }
+
     async persistState() {
         const state = normalizeScriptaState(this.paragraph);
         const winner = getWinningVariant(state);
         if (winner) {
             state.activeVariantId = winner.id;
-            this.paragraph.text = winner.text;
+            this.paragraph.text = serializeScriptaVariant(winner);
         }
         this.paragraph.metadata.pluginState = this.paragraph.pluginState;
         if (typeof this.documentPresenter?.updateParagraphModel !== "function") {
@@ -258,6 +361,7 @@ export class ScriptaVariants {
         });
         if (!this.paragraphPresenter) return;
         this.paragraphPresenter.paragraph = this.paragraph;
+        this.documentPresenter.element?.closest('file-exp')?.webSkelPresenter?.bumpWorkspaceVersion?.();
         const paragraphText = this.paragraphPresenter.element.querySelector(".paragraph-text");
         if (paragraphText) {
             paragraphText.innerHTML = this.paragraph.text;
