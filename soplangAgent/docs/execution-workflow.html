@@ -60,7 +60,7 @@
                 </section>
             </div>
         </div>
-    <p>The Advanced Editor SCRIPTA image controls use Explorer’s existing workspace upload and CRDT paragraph persistence. Variant owners can insert, replace, delete and adjust images; cancellation preserves the current draft and pending operations block duplicate activation.</p>
+    <p>The Advanced Editor SCRIPTA image controls use Explorer’s existing workspace upload and CRDT paragraph persistence. Variant owners can insert, replace, delete and adjust images; cancellation preserves the current draft and all variant mutations block duplicate and competing actions until persistence and the final view update finish. Failed writes restore the previous local state and unlock the controls for retry.</p>
 </main>
 
     <footer id="site-footer" class="site-footer"></footer>

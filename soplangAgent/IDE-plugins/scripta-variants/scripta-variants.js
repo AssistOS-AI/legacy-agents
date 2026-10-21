@@ -112,7 +112,7 @@ export class ScriptaVariants {
             : "";
     }
 
-    afterRender() {
+    async afterRender() {
         this.variantsView = this.element.querySelector("[data-role='scriptaVariantsView']");
         this.variantsView?.addEventListener("scripta-p-variant-select", this.handleSharedSelect);
         this.variantsView?.addEventListener("scripta-p-variant-vote", this.handleSharedVote);
@@ -122,7 +122,7 @@ export class ScriptaVariants {
         for (const [type, handler] of Object.entries(this.imageHandlers)) {
             this.variantsView?.addEventListener(type, handler);
         }
-        this.syncSharedView();
+        await this.syncSharedView();
     }
 
     afterUnload() {
@@ -189,17 +189,81 @@ export class ScriptaVariants {
         };
     }
 
-    syncSharedView() {
-        const data = this.buildSharedViewData();
-        const apply = async () => {
-            if (!this.variantsView) return;
-            await this.variantsView.presenterReadyPromise;
-            this.variantsView.webSkelPresenter?.setData?.(data);
-        };
-        void apply();
+    updateMutationControls() {
+        const host = this.element || this.variantsView;
+        this.mutationControls ||= new Map();
+        if (this.mutationBusy) {
+            host?.setAttribute('aria-busy', 'true');
+            this.variantsView?.setAttribute('inert', '');
+            for (const control of host?.querySelectorAll('button, input, textarea, select') || []) {
+                if (!this.mutationControls.has(control)) this.mutationControls.set(control, control.disabled);
+                control.disabled = true;
+            }
+        } else {
+            for (const [control, disabled] of this.mutationControls) control.disabled = disabled;
+            this.mutationControls.clear();
+            host?.removeAttribute('aria-busy');
+            this.variantsView?.removeAttribute('inert');
+        }
+    }
+
+    async syncSharedView() {
+        if (!this.variantsView) return;
+        await this.variantsView.presenterReadyPromise;
+        this.variantsView.webSkelPresenter?.setData?.(this.buildSharedViewData());
+        this.updateMutationControls();
+    }
+
+    async runMutation(operation) {
+        if (this.disabledReason || this.mutationBusy) return;
+        this.mutationBusy = true;
+        this.mutationPersisted = false;
+        this.updateMutationControls();
+        const before = JSON.parse(JSON.stringify(normalizeScriptaState(this.paragraph)));
+        const oldText = this.paragraph.text;
+        const oldSelection = this.activeTabVariantId;
+        try {
+            await operation();
+        } catch (error) {
+            if (!this.mutationPersisted) {
+                this.paragraph.pluginState.scripta = before;
+                this.paragraph.metadata.pluginState = this.paragraph.pluginState;
+                this.paragraph.text = oldText;
+                this.activeTabVariantId = oldSelection;
+            }
+            try {
+                await this.syncSharedView();
+            } catch {
+                // Controls must recover even if the closed or stale view cannot refresh.
+            }
+            assistOS.showToast?.(error?.message || 'The SCRIPTA change could not be saved.', 'error');
+        } finally {
+            this.mutationBusy = false;
+            this.updateMutationControls();
+        }
     }
 
     async addVariant(value) {
+        return this.runMutation(() => this.addVariantImpl(value));
+    }
+
+    async reactVariant(payload) {
+        return this.runMutation(() => this.reactVariantImpl(payload));
+    }
+
+    async editVariant(payload) {
+        return this.runMutation(() => this.editVariantImpl(payload));
+    }
+
+    async deleteVariant(payload) {
+        return this.runMutation(() => this.deleteVariantImpl(payload));
+    }
+
+    async mutateVariantImage(operation, payload) {
+        return this.runMutation(() => this.mutateVariantImageImpl(operation, payload));
+    }
+
+    async addVariantImpl(value) {
         if (this.disabledReason) return assistOS.showToast?.(this.disabledReason, "warning");
         const text = sanitizeText(value || "").trim();
         if (!text) return assistOS.showToast?.("Variant text is required.", "warning");
@@ -210,11 +274,11 @@ export class ScriptaVariants {
         setReaction(state, variant.id, this.userHash, this.userLabel, REACTION_LIKE);
         this.activeTabVariantId = variant.id;
         await this.persistState();
-        this.syncSharedView();
+        await this.syncSharedView();
         assistOS.showToast?.("Variant added.", "success");
     }
 
-    async reactVariant({ variantId, type } = {}) {
+    async reactVariantImpl({ variantId, type } = {}) {
         if (this.disabledReason) return assistOS.showToast?.(this.disabledReason, "warning");
         const state = normalizeScriptaState(this.paragraph);
         if (!state.variants.some((variant) => variant.id === variantId)) {
@@ -222,12 +286,12 @@ export class ScriptaVariants {
         }
         setReaction(state, variantId, this.userHash, this.userLabel, normalizeReactionType(type));
         this.activeTabVariantId = variantId;
-        this.syncSharedView();
+        await this.syncSharedView();
         await this.persistState();
-        this.syncSharedView();
+        await this.syncSharedView();
     }
 
-    async editVariant({ variantId, text } = {}) {
+    async editVariantImpl({ variantId, text } = {}) {
         if (this.disabledReason) return assistOS.showToast?.(this.disabledReason, "warning");
         const state = normalizeScriptaState(this.paragraph);
         const variant = state.variants.find((entry) => entry.id === String(variantId || ""));
@@ -243,10 +307,10 @@ export class ScriptaVariants {
         variant.updatedAt = new Date().toISOString();
         this.activeTabVariantId = variant.id;
         await this.persistState();
-        this.syncSharedView();
+        await this.syncSharedView();
     }
 
-    async deleteVariant({ variantId } = {}) {
+    async deleteVariantImpl({ variantId } = {}) {
         if (this.disabledReason) return assistOS.showToast?.(this.disabledReason, "warning");
         try {
             deleteScriptaVariant(this.paragraph, variantId, { deletedBy: this.userHash });
@@ -256,7 +320,7 @@ export class ScriptaVariants {
         const state = normalizeScriptaState(this.paragraph);
         this.activeTabVariantId = state.activeVariantId || state.variants[0]?.id || "";
         await this.persistState();
-        this.syncSharedView();
+        await this.syncSharedView();
     }
 
     pickVariantImage() {
@@ -273,8 +337,8 @@ export class ScriptaVariants {
         });
     }
 
-    async mutateVariantImage(operation, payload = {}) {
-        if (this.disabledReason || this.imageBusy) return;
+    async mutateVariantImageImpl(operation, payload = {}) {
+        if (this.disabledReason) return;
         const state = normalizeScriptaState(this.paragraph);
         const variant = state.variants.find((entry) => entry.id === String(payload.variantId || ''));
         if (!variant) return;
@@ -286,60 +350,39 @@ export class ScriptaVariants {
         }
         const imageIndex = (variant.images || []).findIndex((image) => image.imageId === payload.imageId);
         if (operation !== 'insert' && imageIndex < 0) return;
-        this.imageBusy = true;
-        const controls = [...(this.variantsView?.querySelectorAll('button') || [])].map((button) => [button, button.disabled]);
-        for (const [button] of controls) button.disabled = true;
-        this.variantsView?.setAttribute('aria-busy', 'true');
-        const before = JSON.parse(JSON.stringify(state));
-        const oldText = this.paragraph.text;
-        let changed = false;
-        try {
-            let asset;
-            if (operation === 'insert' || operation === 'replace') {
-                const file = await this.pickVariantImage();
-                if (!file) return;
-                const path = this.documentPresenter?.element?.getAttribute('data-file-path') || this.document?.path;
-                if (!path || !this.documentPresenter?.isMarkdownCrdtDocument?.()) {
-                    throw new Error('Image insertion requires a workspace Markdown document.');
-                }
-                asset = await uploadWorkspaceImage(path, file);
+        let asset;
+        if (operation === 'insert' || operation === 'replace') {
+            const file = await this.pickVariantImage();
+            if (!file) return;
+            const path = this.documentPresenter?.element?.getAttribute('data-file-path') || this.document?.path;
+            if (!path || !this.documentPresenter?.isMarkdownCrdtDocument?.()) {
+                throw new Error('Image insertion requires a workspace Markdown document.');
             }
-            changed = true;
-            variant.images ||= [];
-            if (payload.text !== undefined) {
-                const nextText = sanitizeText(payload.text);
-                variant.images = remapScriptaVariantImagePositions(variant.images, variant.text, nextText);
-                variant.text = nextText;
-            }
-            if (operation === 'insert') {
-                variant.images.push({
-                    ...asset, imageId: createScriptaVariantImageId(),
-                    position: Math.max(0, Math.min(variant.text.length, Number(payload.position) || 0)),
-                    layout: normalizeScriptaVariantImageLayout(),
-                });
-            } else if (operation === 'replace') {
-                variant.images[imageIndex] = { ...variant.images[imageIndex], ...asset };
-            } else if (operation === 'delete') {
-                variant.images.splice(imageIndex, 1);
-            } else if (operation === 'layout') {
-                variant.images[imageIndex].layout = normalizeScriptaVariantImageLayout(payload.layout);
-            }
-            variant.updatedAt = new Date().toISOString();
-            this.activeTabVariantId = variant.id;
-            await this.persistState();
-            this.syncSharedView();
-        } catch (error) {
-            if (changed) {
-                this.paragraph.pluginState.scripta = before;
-                this.paragraph.metadata.pluginState = this.paragraph.pluginState;
-                this.paragraph.text = oldText;
-            }
-            assistOS.showToast?.(error?.message || 'The image could not be updated.', 'error');
-        } finally {
-            this.imageBusy = false;
-            for (const [button, disabled] of controls) button.disabled = disabled;
-            this.variantsView?.removeAttribute('aria-busy');
+            asset = await uploadWorkspaceImage(path, file);
         }
+        variant.images ||= [];
+        if (payload.text !== undefined) {
+            const nextText = sanitizeText(payload.text);
+            variant.images = remapScriptaVariantImagePositions(variant.images, variant.text, nextText);
+            variant.text = nextText;
+        }
+        if (operation === 'insert') {
+            variant.images.push({
+                ...asset, imageId: createScriptaVariantImageId(),
+                position: Math.max(0, Math.min(variant.text.length, Number(payload.position) || 0)),
+                layout: normalizeScriptaVariantImageLayout(),
+            });
+        } else if (operation === 'replace') {
+            variant.images[imageIndex] = { ...variant.images[imageIndex], ...asset };
+        } else if (operation === 'delete') {
+            variant.images.splice(imageIndex, 1);
+        } else if (operation === 'layout') {
+            variant.images[imageIndex].layout = normalizeScriptaVariantImageLayout(payload.layout);
+        }
+        variant.updatedAt = new Date().toISOString();
+        this.activeTabVariantId = variant.id;
+        await this.persistState();
+        await this.syncSharedView();
     }
 
     async persistState() {
@@ -359,6 +402,7 @@ export class ScriptaVariants {
             comments: this.paragraph.comments,
             metadata: this.paragraph.metadata
         });
+        this.mutationPersisted = true;
         if (!this.paragraphPresenter) return;
         this.paragraphPresenter.paragraph = this.paragraph;
         this.documentPresenter.element?.closest('file-exp')?.webSkelPresenter?.bumpWorkspaceVersion?.();
@@ -373,6 +417,7 @@ export class ScriptaVariants {
     }
 
     closeModal() {
+        if (this.mutationBusy) return;
         assistOS.UI.closeModal(this.element);
     }
 }
