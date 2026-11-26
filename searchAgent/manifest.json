@@ -39,7 +39,10 @@
   "profiles": {
     "default": {
       "install": "sh /code/scripts/install-searxng.sh"
-    }
+    },
+    "dev": {},
+    "qa": {},
+    "prod": {}
   },
   "ideSettings": [
     {

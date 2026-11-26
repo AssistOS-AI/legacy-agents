@@ -9,6 +9,9 @@
         "PLOINKY_WORKSPACE_ROOT",
         "LOCK_FOLDER"
       ]
-    }
+    },
+    "dev": {},
+    "qa": {},
+    "prod": {}
   }
 }

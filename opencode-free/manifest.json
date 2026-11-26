@@ -52,6 +52,9 @@
           "description": "Overrides the bundled restricted OpenCode key; empty keeps the bundled key."
         }
       }
-    }
+    },
+    "dev": {},
+    "qa": {},
+    "prod": {}
   }
 }

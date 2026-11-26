@@ -37,7 +37,10 @@
     },
     "embedded": {
       "env": {}
-    }
+    },
+    "dev": {},
+    "qa": {},
+    "prod": {}
   },
   "cli": "node /code/src/index.mjs",
   "ideSettings": [

@@ -19,7 +19,10 @@
     "profiles": {
         "default": {
             "install": "sh /code/scripts/install-gpt-researcher.sh"
-        }
+        },
+        "dev": {},
+        "qa": {},
+        "prod": {}
     },
     "routerAccess": {
         "httpRoutes": [

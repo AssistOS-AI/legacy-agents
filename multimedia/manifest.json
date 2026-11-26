@@ -4,6 +4,9 @@
     "profiles": {
         "default": {
             "install": "/code/scripts/install.sh"
-        }
+        },
+        "dev": {},
+        "qa": {},
+        "prod": {}
     }
 }

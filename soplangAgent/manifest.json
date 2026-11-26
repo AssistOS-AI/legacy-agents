@@ -6,6 +6,9 @@
             "env": [
                 "ACHILLES_DEBUG"
             ]
-        }
+        },
+        "dev": {},
+        "qa": {},
+        "prod": {}
     }
 }
